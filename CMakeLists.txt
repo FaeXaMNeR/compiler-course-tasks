@@ -18,6 +18,10 @@ target_include_directories(graph PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/tools)
 add_executable(graph_use examples/graph_use.cpp)
 target_link_libraries(graph_use PRIVATE graph)
 
+# Фронтенд (задание №2): лексический и синтаксический анализаторы в одной программе.
+add_executable(frontend ilyxacc/frontend.cpp)
+target_link_libraries(frontend PRIVATE graph)
+
 include(CTest)
 if(BUILD_TESTING)
     find_package(GTest REQUIRED)
