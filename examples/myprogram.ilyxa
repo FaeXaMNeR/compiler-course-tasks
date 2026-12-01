@@ -1,0 +1,180 @@
+struct Point {
+    i32 x;
+    i32 y;
+};
+
+i32 gcd(i32 a, i32 b) {
+    while ( b != 0 ) {
+        i32 r = a % b;
+        a = b;
+        b = r;
+    }
+    return a;
+}
+
+bool is_even(i32 value) {
+    return (value & 1) == 0;
+}
+
+char upper(char c) {
+    if ( c >= 'a' && c <= 'z' ) {
+        return c - ('a' - 'A');
+    } elif ( c == '\n' ) {
+        return ' ';
+    } else {
+        return c;
+    }
+}
+
+i32 sum(ptr$ i32 data, i32 len) {
+    i32 total = 0;
+    for ( i32 i = 0; i < len; i += 1 ) {
+        total += data[i];
+    }
+    return total;
+}
+
+i32 deref_or(ptr$ i32 p, i32 fallback) {
+    if ( p == null ) {
+        return fallback;
+    }
+    return *p;
+}
+
+i32 point_sum(ptr$ Point p) {
+    return p->x + p->y;
+}
+
+// рекурсия
+i32 factorial(i32 n) {
+    if ( n <= 1 ) {
+        return 1;
+    }
+    return n * factorial(n - 1);
+}
+
+i32 main(i32 argc, ptr$ ptr$ char argv) {
+    // основные типы: i32, bool, char
+    i32 count = 0;
+    bool flag = true;
+    char letter = 'a';
+
+    // массивы из i32, bool, char, структур и указателей
+    array$ i32 [8] numbers;
+    array$ bool [4] flags;
+    array$ char [6] word = "hello";
+    array$ Point [3] points;
+    array$ ptr$ char [2] names;
+
+    // указатель на массив
+    array$ i32 [4] matrix;
+    ptr$ array$ i32 [4] matrix_ptr = &matrix;
+
+    i32 a = 7;
+    i32 b = 3;
+    i32 arith = a + b;
+    arith -= 2;                  // -
+    arith *= 2;                  // *
+    arith /= 3;                  // /
+    arith %= 5;                  // %
+    i32 neg = -a;                // унарный -
+    i32 pos = +b;                // унарный +
+
+    i32 bits = ((a << 2) | (b & 1)) ^ ((~a) >> 1);
+    bits &= 0xFF;                // hex-литерал и &=
+    bits |= 1;
+    bits ^= 2;
+    bits <<= 1;
+    bits >>= 1;
+
+    // сравнения
+    bool cmp = (a == b) || (a != b) && (a < b) ||
+               (a <= b) && (a > b) || (a >= b);
+    bool logic = !flag && (is_even(a) || !is_even(b));
+
+    // цикл фор
+    for ( i32 i = 0; i < 8; i += 1 ) {
+        numbers[i] = i * i - (i & 1);
+        printi( numbers[i] );
+        printc( ' ' );
+    }
+    printc( '\n' );
+
+    flags[0] = flag;
+    flags[1] = is_even(a);
+    flags[2] = cmp;
+    flags[3] = logic;
+    for ( i32 i = 0; i < 4; i += 1 ) {
+        printb( flags[i] );
+        printc( '\t' );
+    }
+    printc( '\n' );
+
+    ptr$ i32 p = &numbers[0];
+    i32 first = *p;
+    i32 safe = deref_or(null, 42);
+    (*matrix_ptr)[0] = arith;
+
+    names[0] = argv[0];
+    if ( argc > 1 ) {
+        names[1] = argv[1];
+    }
+
+    // работа со структурой
+    points[0].x = 3;
+    points[0].y = 4;
+    points[1].x = 6;
+    points[1].y = 8;
+    points[2].x = gcd(a, b);
+    points[2].y = factorial(5);
+    i32 d = point_sum(&points[0]);
+
+    // ветвления всех видов
+    if ( argc > 2 ) {
+        prints( "many arguments: " );
+        printi( argc );
+        printc( '\n' );
+    } elif ( argc == 2 ) {
+        prints( "two arguments\n" );
+    } elif ( argc == 1 ) {
+        prints( "one argument\n" );
+    } else {
+        prints( "no arguments\n" );
+    }
+
+    // цикл с break, continue
+    i32 guard = 0;
+    while ( guard < 10 ) {
+        guard += 1;
+        if ( guard == 3 ) {
+            continue;
+        }
+        if ( guard == 8 ) {
+            break;
+        }
+        if ( is_even(guard) ) {
+            count += 1;
+        }
+    }
+
+    {
+        i32 shadow = a + b + neg + pos + first + safe + d;
+        count += shadow;
+    }
+
+    letter = upper(letter);
+    printc( letter );
+    prints( " -- " );
+    prints( word );
+    prints( "\t\\ \" quoted\n" );
+
+    printi( sum(numbers, 8) );
+    printi( gcd(arith, 12) );
+    printi( factorial(5) );
+
+    if ( argv[0][0] == '-' && p != null ) {
+        prints( "option-like first argument\n" );
+    }
+
+    return 0;
+}

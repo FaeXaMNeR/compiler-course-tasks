@@ -1,0 +1,1 @@
+# dot -Tpng <file>.dot -o <output_file>.png

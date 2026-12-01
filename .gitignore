@@ -1,0 +1,7 @@
+build/
+cmake-build-*/
+*.o
+*.dot
+
+# Сгенерированная визуализация (пересоздаётся dump_dot + graphviz)
+examples/visualization/
