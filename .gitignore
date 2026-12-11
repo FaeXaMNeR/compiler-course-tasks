@@ -1,7 +1,8 @@
 build/
+chibicc/
 cmake-build-*/
 *.o
 *.dot
+*.png
 
-# Сгенерированная визуализация (пересоздаётся dump_dot + graphviz)
 examples/visualization/

@@ -1,6 +1,12 @@
 #include "ast.hpp"
 #include "token.hpp"
+#include "ast_to_hir.hpp"
+#include "c_emitter.hpp"
+#include "optimize.hpp"
+#include "verify.hpp"
+#include "cfg.hpp"
 
+#include <algorithm>
 #include <cctype>
 #include <cstdlib>
 #include <filesystem>
@@ -1146,27 +1152,679 @@ private:
     node_it root_;
 };
 
+// --- Семантический анализ: области видимости и типы -------------------------
+
+using frontend::fundamental_type;
+using frontend::type_t;
+
+type_t type_or_i32(const std::optional<type_t>& type) {
+    type_t result;
+    result.value = fundamental_type::i32;
+    return type.value_or(result);
+}
+
+type_t make_pointer(type_t pointee) {
+    type_t result;
+    result.value = std::make_shared<frontend::pointer_type>(
+        frontend::pointer_type{std::move(pointee)});
+    return result;
+}
+
+type_t make_array(type_t element, std::size_t size) {
+    type_t result;
+    result.value = std::make_shared<frontend::array_type>(
+        frontend::array_type{std::move(element), size});
+    return result;
+}
+
+type_t make_named(std::string name) {
+    type_t result;
+    result.value = frontend::named_type{std::move(name)};
+    return result;
+}
+
+type_t make_fundamental(fundamental_type kind) {
+    type_t result;
+    result.value = kind;
+    return result;
+}
+
+std::string type_name(const type_t& type) {
+    if (const auto* value = std::get_if<fundamental_type>(&type.value)) {
+        switch (*value) {
+        case fundamental_type::i32:  return "i32";
+        case fundamental_type::bool_: return "bool";
+        case fundamental_type::char_: return "char";
+        case fundamental_type::void_: return "void";
+        }
+    }
+    if (const auto* value =
+            std::get_if<std::shared_ptr<frontend::pointer_type>>(&type.value)) {
+        return "ptr$ " + type_name((*value)->pointee);
+    }
+    if (const auto* value =
+            std::get_if<std::shared_ptr<frontend::array_type>>(&type.value)) {
+        return "array$ " + type_name((*value)->element) + " [" +
+               std::to_string((*value)->size) + "]";
+    }
+    if (const auto* value = std::get_if<frontend::named_type>(&type.value)) {
+        return value->name;
+    }
+    return "<unknown>";
+}
+
+bool is_fundamental(const type_t& type, fundamental_type expected) {
+    const auto* value = std::get_if<fundamental_type>(&type.value);
+    return value != nullptr && *value == expected;
+}
+
+bool is_null(const type_t& type) {
+    const auto* value = std::get_if<frontend::named_type>(&type.value);
+    return value != nullptr && value->name == "$null";
+}
+
+bool is_numeric(const type_t& type) {
+    return is_fundamental(type, fundamental_type::i32) ||
+           is_fundamental(type, fundamental_type::char_);
+}
+
+bool is_bool(const type_t& type) {
+    return is_fundamental(type, fundamental_type::bool_);
+}
+
+bool is_pointer(const type_t& type) {
+    return std::holds_alternative<std::shared_ptr<frontend::pointer_type>>(type.value);
+}
+
+bool is_array(const type_t& type) {
+    return std::holds_alternative<std::shared_ptr<frontend::array_type>>(type.value);
+}
+
+const type_t* inner_type(const type_t& type) {
+    if (const auto* pointer =
+            std::get_if<std::shared_ptr<frontend::pointer_type>>(&type.value)) {
+        return &(*pointer)->pointee;
+    }
+    if (const auto* array =
+            std::get_if<std::shared_ptr<frontend::array_type>>(&type.value)) {
+        return &(*array)->element;
+    }
+    return nullptr;
+}
+
+bool types_equal(const type_t& lhs, const type_t& rhs) {
+    if (lhs.value.index() != rhs.value.index()) {
+        return false;
+    }
+    if (const auto* value = std::get_if<fundamental_type>(&lhs.value)) {
+        return *value == *std::get_if<fundamental_type>(&rhs.value);
+    }
+    if (const auto* pointer =
+            std::get_if<std::shared_ptr<frontend::pointer_type>>(&lhs.value)) {
+        const auto* other =
+            std::get_if<std::shared_ptr<frontend::pointer_type>>(&rhs.value);
+        return types_equal((*pointer)->pointee, (*other)->pointee);
+    }
+    if (const auto* array =
+            std::get_if<std::shared_ptr<frontend::array_type>>(&lhs.value)) {
+        const auto* other =
+            std::get_if<std::shared_ptr<frontend::array_type>>(&rhs.value);
+        return (*array)->size == (*other)->size &&
+               types_equal((*array)->element, (*other)->element);
+    }
+    if (const auto* value = std::get_if<frontend::named_type>(&lhs.value)) {
+        return value->name == std::get_if<frontend::named_type>(&rhs.value)->name;
+    }
+    return false;
+}
+
+bool types_compatible(const type_t& lhs, const type_t& rhs) {
+    if (is_null(lhs) && is_pointer(rhs)) {
+        return true;
+    }
+    if (is_null(rhs) && is_pointer(lhs)) {
+        return true;
+    }
+    if (is_numeric(lhs) && is_numeric(rhs)) {
+        return true;
+    }
+    if (is_array(lhs) && is_pointer(rhs)) {
+        return types_equal(*inner_type(lhs), *inner_type(rhs));
+    }
+    if (is_pointer(lhs) && is_array(rhs)) {
+        return types_equal(*inner_type(lhs), *inner_type(rhs));
+    }
+    if (is_array(lhs) && is_array(rhs)) {
+        return types_equal(*inner_type(lhs), *inner_type(rhs));
+    }
+    return types_equal(lhs, rhs);
+}
+
+bool is_comparison(const std::string& op) {
+    return op == "==" || op == "!=" || op == "<" || op == "<=" ||
+           op == ">" || op == ">=";
+}
+
+bool is_assignment(const std::string& op) {
+    return op == "=" || op == "+=" || op == "-=" || op == "*=" ||
+           op == "/=" || op == "%=" || op == "&=" || op == "|=" ||
+           op == "^=" || op == "<<=" || op == ">>=";
+}
+
+struct symbol_t {
+    type_t type;
+    node_kind kind = node_kind::unknown;
+};
+
+struct scope_t {
+    scope_t* parent = nullptr;
+    std::unordered_map<std::string, symbol_t> symbols;
+
+    const symbol_t* find(const std::string& name) const {
+        const auto it = symbols.find(name);
+        if (it != symbols.end()) {
+            return &it->second;
+        }
+        return parent != nullptr ? parent->find(name) : nullptr;
+    }
+};
+
+struct function_info_t {
+    type_t result;
+    std::vector<type_t> params;
+};
+
+struct struct_info_t {
+    std::vector<std::pair<std::string, type_t>> fields;
+};
+
+class semantic_t {
+public:
+    semantic_t(frontend::ast_t& ast, std::vector<ilyxacc::diagnostic_t>& errors)
+        : ast_(ast), errors_(errors), root_(ast.nodes().begin()) {}
+
+    void run() {
+        collect_declarations();
+        register_builtins();
+
+        scope_t global;
+        for (auto child = root_->out_edges().begin();
+             child != root_->out_edges().end(); ++child) {
+            visit((*child)->succ(), global, nullptr);
+        }
+    }
+
+private:
+    void report(node_it node, const std::string& message) {
+        errors_.push_back({node->data().pos, message});
+    }
+
+    void check_condition(node_it node, scope_t& scope) {
+        auto type = infer(node, scope);
+        if (type && !is_bool(*type) && !is_null(*type)) {
+            report(node, "condition must be bool, got " + type_name(*type));
+        }
+    }
+
+    std::vector<node_it> children(node_it node) const {
+        std::vector<node_it> result;
+        for (auto it = node->out_edges().begin(); it != node->out_edges().end(); ++it) {
+            result.push_back((*it)->succ());
+        }
+        return result;
+    }
+
+    void collect_declarations() {
+        for (auto it = root_->out_edges().begin(); it != root_->out_edges().end(); ++it) {
+            const node_it node = (*it)->succ();
+            if (node->data().kind == node_kind::struct_decl) {
+                struct_info_t info;
+                for (const node_it field : children(node)) {
+                    if (field->data().kind == node_kind::field_decl) {
+                        info.fields.emplace_back(field->data().text,
+                                                 type_or_i32(field->data().type));
+                    }
+                }
+                structs_[node->data().text] = std::move(info);
+                continue;
+            }
+            if (node->data().kind == node_kind::function_decl) {
+                function_info_t info;
+                info.result = type_or_i32(node->data().type);
+                for (const node_it parameter : children(node)) {
+                    if (parameter->data().kind == node_kind::parameter_decl) {
+                        info.params.push_back(type_or_i32(parameter->data().type));
+                    }
+                }
+                functions_[node->data().text] = std::move(info);
+            }
+        }
+    }
+
+    void register_builtins() {
+        type_t chars = make_array(make_fundamental(fundamental_type::char_), 0);
+        functions_["prints"] = {make_fundamental(fundamental_type::void_), {chars}};
+        functions_["printi"] = {make_fundamental(fundamental_type::void_),
+                                {make_fundamental(fundamental_type::i32)}};
+        functions_["printc"] = {make_fundamental(fundamental_type::void_),
+                                {make_fundamental(fundamental_type::char_)}};
+        functions_["printb"] = {make_fundamental(fundamental_type::void_),
+                                {make_fundamental(fundamental_type::bool_)}};
+    }
+
+    void declare(node_it node, scope_t& scope, const type_t& type,
+                 node_kind kind) {
+        const std::string& name = node->data().text;
+        if (scope.symbols.count(name) != 0) {
+            report(node, "redeclaration of '" + name + "' in the same scope");
+            return;
+        }
+        scope.symbols[name] = symbol_t{type, kind};
+        node->data().type = type;
+    }
+
+    void visit(node_it node, scope_t& scope, const function_info_t* function) {
+        switch (node->data().kind) {
+        case node_kind::translation_unit:
+        case node_kind::struct_decl:
+        case node_kind::field_decl:
+        case node_kind::parameter_decl:
+            return;
+        case node_kind::function_decl: {
+            const std::string& name = node->data().text;
+            const auto found = functions_.find(name);
+            const function_info_t* info =
+                found != functions_.end() ? &found->second : nullptr;
+            scope_t function_scope;
+            function_scope.parent = &scope;
+            for (const node_it child : children(node)) {
+                if (child->data().kind == node_kind::parameter_decl) {
+                    const type_t type = type_or_i32(child->data().type);
+                    declare(child, function_scope, type, node_kind::parameter_decl);
+                }
+            }
+            for (const node_it child : children(node)) {
+                if (child->data().kind == node_kind::block) {
+                    visit(child, function_scope, info);
+                }
+            }
+            return;
+        }
+        case node_kind::block: {
+            scope_t block_scope;
+            block_scope.parent = &scope;
+            for (const node_it child : children(node)) {
+                visit(child, block_scope, function);
+            }
+            return;
+        }
+        case node_kind::var_decl: {
+            const type_t declared = type_or_i32(node->data().type);
+            node->data().type = declared;
+            const auto kids = children(node);
+            if (!kids.empty()) {
+                auto initializer = infer(kids.front(), scope);
+                if (initializer && !types_compatible(declared, *initializer)) {
+                    report(kids.front(), "cannot initialize '" + node->data().text +
+                                             "' of type " + type_name(declared) +
+                                             " with " + type_name(*initializer));
+                }
+            }
+            declare(node, scope, declared, node_kind::var_decl);
+            return;
+        }
+        case node_kind::if_stmt:
+        case node_kind::elif_stmt:
+        case node_kind::while_stmt: {
+            for (const node_it child : children(node)) {
+                if (child->data().kind == node_kind::block) {
+                    visit(child, scope, function);
+                } else {
+                    check_condition(child, scope);
+                }
+            }
+            return;
+        }
+        case node_kind::else_stmt:
+            for (const node_it child : children(node)) {
+                visit(child, scope, function);
+            }
+            return;
+        case node_kind::for_stmt: {
+            scope_t for_scope;
+            for_scope.parent = &scope;
+            const auto kids = children(node);
+            bool condition_checked = false;
+            for (const node_it child : kids) {
+                if (child->data().kind == node_kind::block) {
+                    visit(child, for_scope, function);
+                } else if (child->data().kind == node_kind::var_decl) {
+                    visit(child, for_scope, function);
+                } else if (!condition_checked && child->data().kind ==
+                                                     node_kind::binary_expr &&
+                           is_comparison(child->data().op)) {
+                    check_condition(child, for_scope);
+                    condition_checked = true;
+                } else {
+                    visit(child, for_scope, function);
+                }
+            }
+            return;
+        }
+        case node_kind::return_stmt: {
+            const auto kids = children(node);
+            if (kids.empty()) {
+                return;
+            }
+            auto type = infer(kids.front(), scope);
+            if (type && function && !types_compatible(function->result, *type)) {
+                report(kids.front(), "return type mismatch: expected " +
+                                         type_name(function->result) + ", got " +
+                                         type_name(*type));
+            }
+            return;
+        }
+        case node_kind::expr_stmt:
+            for (const node_it child : children(node)) {
+                infer(child, scope);
+            }
+            return;
+        case node_kind::break_stmt:
+        case node_kind::continue_stmt:
+            return;
+        default:
+            infer(node, scope);
+            return;
+        }
+    }
+
+    std::optional<type_t> infer(node_it node, scope_t& scope) {
+        auto& data = node->data();
+        switch (data.kind) {
+        case node_kind::int_literal:
+            data.type = make_fundamental(fundamental_type::i32);
+            return data.type;
+        case node_kind::bool_literal:
+            data.type = data.text == "null"
+                            ? make_named("$null")
+                            : make_fundamental(fundamental_type::bool_);
+            return data.type;
+        case node_kind::char_literal:
+            data.type = make_fundamental(fundamental_type::char_);
+            return data.type;
+        case node_kind::string_literal:
+            data.type = make_array(make_fundamental(fundamental_type::char_),
+                                   data.text.size() + 1);
+            return data.type;
+        case node_kind::identifier: {
+            const symbol_t* symbol = scope.find(data.text);
+            if (symbol == nullptr) {
+                report(node, "undeclared identifier '" + data.text + "'");
+                data.type.reset();
+                return std::nullopt;
+            }
+            data.type = symbol->type;
+            return data.type;
+        }
+        case node_kind::binary_expr:
+            return infer_binary(node, scope);
+        case node_kind::unary_expr:
+            return infer_unary(node, scope);
+        case node_kind::call_expr:
+            return infer_call(node, scope);
+        case node_kind::index_expr:
+            return infer_index(node, scope);
+        case node_kind::member_expr:
+            return infer_member(node, scope);
+        default:
+            data.type.reset();
+            return std::nullopt;
+        }
+    }
+
+    std::optional<type_t> infer_binary(node_it node, scope_t& scope) {
+        const auto kids = children(node);
+        if (kids.size() < 2) {
+            node->data().type.reset();
+            return std::nullopt;
+        }
+        auto lhs = infer(kids[0], scope);
+        auto rhs = infer(kids[1], scope);
+        const std::string& op = node->data().op;
+
+        if (is_assignment(op)) {
+            if (!lhs || !rhs) {
+                node->data().type.reset();
+                return std::nullopt;
+            }
+            if (op == "=") {
+                if (!types_compatible(*lhs, *rhs)) {
+                    report(node, "assignment type mismatch: " + type_name(*lhs) +
+                                     " = " + type_name(*rhs));
+                }
+            } else if (!is_numeric(*lhs) || !is_numeric(*rhs)) {
+                report(node, "operator " + op + " requires numeric operands");
+            }
+            node->data().type = *lhs;
+            return node->data().type;
+        }
+
+        if (is_comparison(op)) {
+            if (lhs && rhs && !types_compatible(*lhs, *rhs)) {
+                report(node, "incompatible types in comparison: " +
+                                 type_name(*lhs) + " and " + type_name(*rhs));
+            }
+            node->data().type = make_fundamental(fundamental_type::bool_);
+            return node->data().type;
+        }
+
+        if (op == "&&" || op == "||") {
+            if (lhs && !is_bool(*lhs)) {
+                report(node, "operator " + op + " requires bool operands");
+            }
+            if (rhs && !is_bool(*rhs)) {
+                report(node, "operator " + op + " requires bool operands");
+            }
+        } else if (lhs && rhs && (!is_numeric(*lhs) || !is_numeric(*rhs))) {
+            report(node, "operator " + op + " requires numeric operands");
+        }
+
+        node->data().type = make_fundamental(
+            (op == "&&" || op == "||") ? fundamental_type::bool_
+                                       : fundamental_type::i32);
+        return node->data().type;
+    }
+
+    std::optional<type_t> infer_unary(node_it node, scope_t& scope) {
+        const auto kids = children(node);
+        if (kids.empty()) {
+            node->data().type.reset();
+            return std::nullopt;
+        }
+        auto operand = infer(kids.front(), scope);
+        const std::string& op = node->data().op;
+        if (op == "!") {
+            if (operand && !is_bool(*operand)) {
+                report(node, "operator ! requires bool operand");
+            }
+            node->data().type = make_fundamental(fundamental_type::bool_);
+        } else if (op == "*") {
+            const type_t* inner = operand ? inner_type(*operand) : nullptr;
+            if (inner == nullptr) {
+                if (operand) {
+                    report(node, "cannot dereference " + type_name(*operand));
+                }
+                node->data().type.reset();
+                return std::nullopt;
+            }
+            node->data().type = *inner;
+        } else if (op == "&") {
+            const node_kind child_kind = kids.front()->data().kind;
+            if (child_kind != node_kind::identifier &&
+                child_kind != node_kind::member_expr &&
+                child_kind != node_kind::index_expr) {
+                report(node, "operator & requires an lvalue");
+            }
+            if (!operand) {
+                node->data().type.reset();
+                return std::nullopt;
+            }
+            node->data().type = make_pointer(*operand);
+        } else {
+            if (operand && !is_numeric(*operand)) {
+                report(node, "operator " + op + " requires numeric operand");
+            }
+            node->data().type = make_fundamental(fundamental_type::i32);
+        }
+        return node->data().type;
+    }
+
+    std::optional<type_t> infer_call(node_it node, scope_t& scope) {
+        const auto kids = children(node);
+        if (kids.empty() || kids.front()->data().kind != node_kind::identifier) {
+            report(node, "call target is not a function name");
+            node->data().type.reset();
+            return std::nullopt;
+        }
+        const std::string& name = kids.front()->data().text;
+        const auto found = functions_.find(name);
+        if (found == functions_.end()) {
+            report(node, "call of undeclared function '" + name + "'");
+            node->data().type.reset();
+            return std::nullopt;
+        }
+
+        std::vector<std::optional<type_t>> arguments;
+        for (std::size_t i = 1; i < kids.size(); ++i) {
+            arguments.push_back(infer(kids[i], scope));
+        }
+        const function_info_t& info = found->second;
+        if (arguments.size() != info.params.size()) {
+            report(node, "function '" + name + "' expects " +
+                             std::to_string(info.params.size()) +
+                             " arguments, got " + std::to_string(arguments.size()));
+        }
+        const std::size_t count = std::min(arguments.size(), info.params.size());
+        for (std::size_t i = 0; i < count; ++i) {
+            if (arguments[i] && !types_compatible(info.params[i], *arguments[i])) {
+                report(kids[i + 1], "argument " + std::to_string(i + 1) +
+                                        " of '" + name + "': expected " +
+                                        type_name(info.params[i]) + ", got " +
+                                        type_name(*arguments[i]));
+            }
+        }
+        node->data().type = info.result;
+        return node->data().type;
+    }
+
+    std::optional<type_t> infer_index(node_it node, scope_t& scope) {
+        const auto kids = children(node);
+        if (kids.size() < 2) {
+            node->data().type.reset();
+            return std::nullopt;
+        }
+        auto base = infer(kids[0], scope);
+        auto index = infer(kids[1], scope);
+        if (index && !is_numeric(*index)) {
+            report(kids[1], "array index must be numeric");
+        }
+        const type_t* element = base ? inner_type(*base) : nullptr;
+        if (element == nullptr) {
+            if (base) {
+                report(node, "cannot index value of type " + type_name(*base));
+            }
+            node->data().type.reset();
+            return std::nullopt;
+        }
+        node->data().type = *element;
+        return node->data().type;
+    }
+
+    std::optional<type_t> infer_member(node_it node, scope_t& scope) {
+        const auto kids = children(node);
+        if (kids.empty()) {
+            node->data().type.reset();
+            return std::nullopt;
+        }
+        auto base = infer(kids.front(), scope);
+        const type_t* struct_type = base ? &*base : nullptr;
+        if (node->data().op == "->") {
+            struct_type = base ? inner_type(*base) : nullptr;
+        }
+        if (struct_type == nullptr) {
+            if (base) {
+                report(node, "member access requires a structure, got " +
+                                 type_name(*base));
+            }
+            node->data().type.reset();
+            return std::nullopt;
+        }
+        const auto* named = std::get_if<frontend::named_type>(&struct_type->value);
+        if (named == nullptr) {
+            report(node, "unknown structure type " + type_name(*struct_type));
+            node->data().type.reset();
+            return std::nullopt;
+        }
+        const auto found = structs_.find(named->name);
+        if (found == structs_.end()) {
+            report(node, "undeclared structure '" + named->name + "'");
+            node->data().type.reset();
+            return std::nullopt;
+        }
+        for (const auto& [field, type] : found->second.fields) {
+            if (field == node->data().text) {
+                node->data().type = type;
+                return node->data().type;
+            }
+        }
+        report(node, "structure '" + named->name + "' has no field '" +
+                         node->data().text + "'");
+        node->data().type.reset();
+        return std::nullopt;
+    }
+
+    frontend::ast_t& ast_;
+    std::vector<ilyxacc::diagnostic_t>& errors_;
+    frontend::ast_t::node_iterator root_;
+    std::unordered_map<std::string, function_info_t> functions_;
+    std::unordered_map<std::string, struct_info_t> structs_;
+};
+
 } // namespace
 
 int main(int argc, char** argv) {
     bool lex_only = false;
     bool show_ast = false;
+    bool optimize = false;
+    bool show_cfg = false;
+    std::string emit_path;
     std::string path;
+    const char* usage =
+        "usage: frontend <file.ilyxa> [--lex] [-fshow-ast] [-femit-c=<file>] "
+        "[-O0|-O1] [-fshow-cfg]\n";
     for (int i = 1; i < argc; ++i) {
         const std::string arg = argv[i];
         if (arg == "--lex") {
             lex_only = true;
         } else if (arg == "-fshow-ast") {
             show_ast = true;
+        } else if (arg == "-O1") {
+            optimize = true;
+        } else if (arg == "-O0") {
+            optimize = false;
+        } else if (arg == "-fshow-cfg") {
+            show_cfg = true;
+        } else if (arg.rfind("-femit-c=", 0) == 0) {
+            emit_path = arg.substr(std::string("-femit-c=").size());
         } else if (path.empty()) {
             path = arg;
         } else {
-            std::cerr << "usage: frontend <file.ilyxa> [--lex] [-fshow-ast]\n";
+            std::cerr << usage;
             return 2;
         }
     }
     if (path.empty()) {
-        std::cerr << "usage: frontend <file.ilyxa> [--lex] [-fshow-ast]\n";
+        std::cerr << usage;
         return 2;
     }
 
@@ -1207,10 +1865,69 @@ int main(int argc, char** argv) {
     parser_t parser(tokens, ast, errors);
     parser.parse_unit();
 
+    std::vector<ilyxacc::diagnostic_t> semantic_errors;
+    semantic_t semantic(ast, semantic_errors);
+    semantic.run();
+
     (void)parser.root();
     std::cout << "=== Syntax errors (" << errors.size() << ") ===\n";
     for (const auto& error : errors) {
         std::cout << ilyxacc::format_diagnostic(path, error) << "\n";
+    }
+    std::cout << "=== Semantic errors (" << semantic_errors.size() << ") ===\n";
+    for (const auto& error : semantic_errors) {
+        std::cout << ilyxacc::format_diagnostic(path, error) << "\n";
+    }
+
+    bool ir_ok = true;
+    if (!emit_path.empty() || show_cfg) {
+        hir::module_t module;
+        if (!backend::translate_ast_to_hir(ast, module)) {
+            std::cerr << "AST to HIR translation failed\n";
+            return 2;
+        }
+        if (optimize) {
+            const auto stats = backend::optimize_hir(module);
+            std::cout << "Optimization: folded " << stats.constant_folded
+                      << ", simplified " << stats.algebra_simplified
+                      << ", removed " << stats.dead_removed << "\n";
+        }
+
+        const auto ir_errors = backend::verify_hir(module);
+        ir_ok = ir_errors.empty();
+        if (!ir_errors.empty()) {
+            std::cout << "=== IR errors (" << ir_errors.size() << ") ===\n";
+            for (const auto& error : ir_errors) {
+                std::cout << error.function << ":" << error.operation << ": error: "
+                          << error.message << "\n";
+            }
+        }
+
+        if (!emit_path.empty()) {
+            std::ofstream output(emit_path);
+            if (!output) {
+                std::cerr << "cannot open " << emit_path << "\n";
+                return 2;
+            }
+            backend::emit_c(module, output);
+            std::cout << "C code written to " << emit_path << "\n";
+        }
+
+        if (show_cfg) {
+            std::filesystem::create_directories("graphdots");
+            const std::string stem = std::filesystem::path(path).stem().string();
+            for (const auto& function : module.functions) {
+                hir::function_t copy = function;
+                const auto cfg = backend::build_cfg(copy);
+                const std::string cfg_path =
+                    "graphdots/" + stem + "_cfg_" + function.name + ".dot";
+                std::ofstream cfg_out(cfg_path);
+                if (cfg_out) {
+                    cfg_out << backend::cfg_to_dot(copy, cfg);
+                    std::cout << "CFG written to " << cfg_path << "\n";
+                }
+            }
+        }
     }
 
     const bool valid = ast.check();
@@ -1237,5 +1954,8 @@ int main(int argc, char** argv) {
         std::cout << "DOT written to " << dot_path << "\n";
     }
 
-    return (errors.empty() && lexer.errors().empty() && valid) ? 0 : 1;
+    return (errors.empty() && lexer.errors().empty() &&
+            semantic_errors.empty() && ir_ok && valid)
+               ? 0
+               : 1;
 }

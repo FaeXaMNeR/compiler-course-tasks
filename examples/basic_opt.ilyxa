@@ -1,0 +1,27 @@
+i32 main(i32 argc, ptr$ ptr$ char argv) {
+    prints("[1] constant propagation: ");
+    i32 a = 2;
+    i32 b = 3;
+    i32 sum = a + b;
+    printi(sum);
+    printc('\n');
+
+    prints("[2] algebra: ");
+    i32 x = argc;
+    i32 same = x + 0;
+    i32 zero = x * 0;
+    bool equal = (x == x);
+    printi(same);
+    printc(' ');
+    printi(zero);
+    printc(' ');
+    printb(equal);
+    printc('\n');
+
+    prints("[3] dead code: ");
+    i32 unused = 123 * 456;
+    printi(7);
+    printc('\n');
+
+    return 0;
+}
