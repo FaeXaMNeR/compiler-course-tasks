@@ -85,6 +85,7 @@ tools/                      базовые структуры данных и о
 
 ilyxacc/                    фронтенд
   frontend.cpp              лексер + парсер + семантика + CLI (одна программа)
+  make.sh                   сборка и запуск .ilyxa (-O0/-O1)
 
 backend/                    кодогенерация и IR
   hir.hpp                   линейное IR: объекты, операции, функции
@@ -99,18 +100,19 @@ runtime/                    псевдоассемблер
   ilyxa_vm.hpp              макросы r[], LOAD/STORE, JMP/BR, вызовы, syscalls
   ilyxa_vm.cpp              определение r[16], обёртки syscall/heap/печати
 
-tests/                      gtest-тесты
-  graph_test.cpp            20 тестов графа
-  tree_test.cpp             тесты дерева (в том же таргете)
-  optimizer_test.cpp        4 теста оптимизаций
+tests/                      gtest-тесты (всего 32)
+  graph_test.cpp + tree_test.cpp   20 тестов контейнеров (TARGET graph_tests)
+  optimizer_test.cpp        7 тестов оптимизаций
   hir_test.cpp              4 теста проверок IR и CFG
   lower_test.cpp            1 тест распределения регистров/стековых слотов
 examples/
   graph_use.cpp             пример использования графа и дерева
   myprogram.ilyxa           исчерпывающая корректная программа на Ilyxa
-  basic_opt.ilyxa           три примера для замеров оптимизаций
+  basic_opt.ilyxa           примеры для замеров оптимизаций
+  shift_opt.ilyxa           strength reduction: factorial(num) * 128 -> << 7
   errors/                   негативные тесты (лексика/синтаксис/семантика)
 graphdots/                  сгенерированные .dot и .png
+ilyxa-build/                рабочая директория make.sh: program.c/.o и бинарник
 
 chibicc/                    скачанный эталонный компилятор (не собирается здесь)
 tasks/                      условия лабораторных работ (PDF)
@@ -583,13 +585,16 @@ cast, `label/jmp/br`, `call/call_ptr`, `ret`, `mov`, `constant`.
 умолчанию используется `-O0`. Статистика печатается в виде
 `Optimization: folded N, simplified N, removed N, strength N, unreachable N`.
 
-Готовый пример — `examples/basic_opt.ilyxa` (свёртка констант, алгебра, мёртвый
-код и недостижимый код после `return`). Сравнение:
+Готовые примеры — `examples/basic_opt.ilyxa` (свёртка констант, алгебра, мёртвый
+код и недостижимый код после `return`) и `examples/shift_opt.ilyxa` (умножение
+неконстантного значения на степень двойки: `factorial(num) * 128 → factorial(num) << 7`).
+Сравнение:
 
 ```bash
 ./build/frontend examples/basic_opt.ilyxa -femit-c=/tmp/basic_O0.c -O0
 ./build/frontend examples/basic_opt.ilyxa -femit-c=/tmp/basic_O1.c -O1
-# собрать оба файла по схеме выше и сравнить вывод и число строк C
+./build/frontend examples/shift_opt.ilyxa -femit-c=/tmp/shift_O1.c -O1
+# собрать файлы по схеме ниже и сравнить вывод и число строк C
 ```
 
 На `-O1` вывод программ совпадает с `-O0`, а сгенерированный C заметно короче.
@@ -735,7 +740,11 @@ ctest --test-dir build --output-on-failure
 ./ilyxacc/make.sh -O0                          # обе стороны без оптимизаций
 ./ilyxacc/make.sh -O1                          # оптимизирует только наш frontend
 ./ilyxacc/make.sh -O1 examples/basic_opt.ilyxa # другая программа
+./ilyxacc/make.sh -O1 examples/shift_opt.ilyxa # проверка сдвигов
 ```
+
+Скрипт использует стабильные пути: C-файл, объект и бинарник создаются в
+`ilyxa-build/` в корне проекта.
 
 ### Шаг 2. Анализ программы
 
@@ -768,15 +777,19 @@ dot -Tpng -Grankdir=LR -Nfontsize=8 myprogram.dot -o myprogram.png
 
 ### Шаг 4. Сборка и запуск сгенерированного C
 
+Через скрипт (рекомендуется) — из корня проекта:
+
+```bash
+./ilyxacc/make.sh -O1 examples/myprogram.ilyxa
+# результат: ilyxa-build/program.c, program.o, program и его вывод
+```
+
+Или вручную:
+
 ```bash
 gcc -std=c11 -I runtime -c /tmp/myprogram.c -o /tmp/myprogram.o
 g++ -I runtime /tmp/myprogram.o runtime/ilyxa_vm.cpp -o /tmp/myprogram
 /tmp/myprogram
-```
-или
-```bash
-cd ilyxacc
-./make.sh -O1 ../examples/myprogram.ilyxa
 ```
 
 Ожидаемый вывод:

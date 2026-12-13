@@ -1,8 +1,7 @@
 i32 main(i32 argc, ptr$ ptr$ char argv) {
-    i32 num = 5;
-    i32 res = 5 * 128; // должно замениться на 5 << 7
-    printi(res);
+    i32 x = argc;        // неизвестно на этапе компиляции
+    i32 y = x * 128;     // 128 = 2^7 -> x << 7
+    printi(y);
     printc('\n');
-
     return 0;
 }

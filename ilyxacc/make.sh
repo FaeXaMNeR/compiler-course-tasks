@@ -36,7 +36,7 @@ if [[ ! -f "$SOURCE" ]]; then
     exit 2
 fi
 
-WORK="../ilyxa-build"
+WORK="$ROOT/ilyxa-build"
 mkdir -p "$WORK"
 C_FILE="$WORK/program.c"
 OBJ_FILE="$WORK/program.o"
