@@ -1,4 +1,5 @@
 build/
+ilyxa-build/
 chibicc/
 cmake-build-*/
 *.o

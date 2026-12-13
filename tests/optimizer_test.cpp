@@ -152,6 +152,72 @@ TEST(OptimizerTest, RemovesLocallyDeadDefinitions) {
     EXPECT_TRUE(has_op(module, op_kind::mov, r0));
 }
 
+TEST(OptimizerTest, StrengthReducesPowerOfTwo) {
+    hir::module_t module;
+    const int four = module.add_object(constant(4, "four"));
+    const int x = module.add_object(local("x"));
+    const int base = module.add_object(local("base"));
+    const int result = module.add_object(local("result"));
+
+    hir::function_t function;
+    function.name = "ilyxa_test";
+    function.parameters = {x, base};
+    function.locals = {result};
+    function.operations.push_back(make(op_kind::mul, result, x, four));
+    function.operations.push_back(make(op_kind::store64, -1, result, base));
+    function.operations.push_back(make(op_kind::ret));
+    module.functions.push_back(function);
+
+    const auto stats = backend::optimize_hir(module);
+    EXPECT_GT(stats.strength_reduced, 0);
+    EXPECT_FALSE(has_op(module, op_kind::mul, result));
+    EXPECT_TRUE(has_op(module, op_kind::shl, result));
+}
+
+TEST(OptimizerTest, StrengthReducesMultiplyByFive) {
+    hir::module_t module;
+    const int five = module.add_object(constant(5, "five"));
+    const int x = module.add_object(local("x"));
+    const int base = module.add_object(local("base"));
+    const int result = module.add_object(local("result"));
+
+    hir::function_t function;
+    function.name = "ilyxa_test";
+    function.parameters = {x, base};
+    function.locals = {result};
+    function.operations.push_back(make(op_kind::mul, result, x, five));
+    function.operations.push_back(make(op_kind::store64, -1, result, base));
+    function.operations.push_back(make(op_kind::ret));
+    module.functions.push_back(function);
+
+    const auto stats = backend::optimize_hir(module);
+    EXPECT_GT(stats.strength_reduced, 0);
+    EXPECT_FALSE(has_op(module, op_kind::mul, result));
+    EXPECT_TRUE(has_op(module, op_kind::shl, result));
+    EXPECT_TRUE(has_op(module, op_kind::add, result));
+}
+
+TEST(OptimizerTest, RemovesUnreachableCode) {
+    hir::module_t module;
+    const int c7 = module.add_object(constant(7, "c7"));
+    const int dead = module.add_object(local("dead"));
+
+    hir::function_t function;
+    function.name = "ilyxa_test";
+    function.locals = {dead};
+    auto dead_label = make(op_kind::label);
+    dead_label.text = "Ldead";
+    function.operations.push_back(make(op_kind::ret));
+    function.operations.push_back(dead_label);
+    function.operations.push_back(make(op_kind::mov, dead, c7));
+    function.operations.push_back(make(op_kind::ret));
+    module.functions.push_back(function);
+
+    const auto stats = backend::optimize_hir(module);
+    EXPECT_GT(stats.unreachable_removed, 0);
+    EXPECT_FALSE(has_op(module, op_kind::mov, dead));
+}
+
 TEST(OptimizerTest, DoesNotRemoveSideEffects) {
     hir::module_t module;
     const int c1 = module.add_object(constant(1, "c1"));

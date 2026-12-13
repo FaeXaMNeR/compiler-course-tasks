@@ -22,7 +22,8 @@ add_library(backend STATIC
     backend/c_emitter.cpp
     backend/optimize.cpp
     backend/verify.cpp
-    backend/cfg.cpp)
+    backend/cfg.cpp
+    backend/lower.cpp)
 target_include_directories(backend PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/backend)
 target_link_libraries(backend PUBLIC graph)
 
@@ -48,4 +49,8 @@ if(BUILD_TESTING)
     add_executable(hir_tests tests/hir_test.cpp)
     target_link_libraries(hir_tests PRIVATE backend GTest::gtest GTest::gtest_main)
     gtest_discover_tests(hir_tests)
+
+    add_executable(lower_tests tests/lower_test.cpp)
+    target_link_libraries(lower_tests PRIVATE backend GTest::gtest GTest::gtest_main)
+    gtest_discover_tests(lower_tests)
 endif()

@@ -169,8 +169,11 @@ i32 main(i32 argc, ptr$ ptr$ char argv) {
     prints( "\t\\ \" quoted\n" );
 
     printi( sum(numbers, 8) );
+    printc('\n');
     printi( gcd(arith, 12) );
+    printc('\n');
     printi( factorial(5) );
+    printc('\n');
 
     if ( argv[0][0] == '-' && p != null ) {
         prints( "option-like first argument\n" );

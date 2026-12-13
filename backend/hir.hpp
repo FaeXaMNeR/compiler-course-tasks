@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace hir {
@@ -26,7 +27,15 @@ enum class op_kind : unsigned char {
 };
 
 struct object_t {
-    enum class storage : unsigned char { physical, local, global, constant, string, function };
+    enum class storage : unsigned char {
+        physical,
+        local,
+        global,
+        constant,
+        string,
+        function,
+        stack_slot
+    };
 
     storage kind = storage::local;
     std::string name;                  // имя C-идентификатора
@@ -54,6 +63,11 @@ struct function_t {
     std::vector<int> parameters;       // объекты, инициализируемые из r[0..]
     std::vector<operation_t> operations;
     std::vector<int> locals;           // локальные объекты функции
+
+    // Результат lower_to_lir: выделенные регистры и кадр стека.
+    int frame_size_object = -1;        // константа размера кадра
+    std::vector<int> allocated_registers;                 // физические r[N]
+    std::vector<std::pair<int, int>> register_spills;     // r[N] -> stack slot id
 };
 
 struct module_t {

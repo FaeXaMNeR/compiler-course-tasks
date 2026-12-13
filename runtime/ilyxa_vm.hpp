@@ -9,6 +9,9 @@ extern "C" {
 
 extern uint64_t r[16];
 
+// Память кадра стека. r[15] = sp (вершина), r[14] = bp (начало кадра).
+extern uint8_t ilyxa_stack[1 << 20];
+
 // --- Движение значений и арифметика ----------------------------------------
 #define MOV(dst, src)       ((dst) = (uint64_t)(src))
 #define ADD(dst, a, b)      ((dst) = (uint64_t)((a) + (b)))
@@ -87,6 +90,8 @@ void ilyxa_printb(void);
 // --- Точка входа ------------------------------------------------------------
 #define ILYXA_ENTRY(generated_main)                       \
     int main(int argc, char** argv) {                     \
+        r[15] = (uint64_t)(uintptr_t)ilyxa_stack;         \
+        r[14] = r[15];                                    \
         r[0] = (uint64_t)argc;                            \
         r[1] = (uint64_t)(uintptr_t)argv;                 \
         (generated_main)();                               \

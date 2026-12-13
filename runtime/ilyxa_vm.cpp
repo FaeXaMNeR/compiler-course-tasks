@@ -6,6 +6,7 @@
 #include <unistd.h>
 
 uint64_t r[16] = {};
+uint8_t ilyxa_stack[1 << 20] = {};
 
 extern "C" {
 

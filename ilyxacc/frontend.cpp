@@ -5,6 +5,7 @@
 #include "optimize.hpp"
 #include "verify.hpp"
 #include "cfg.hpp"
+#include "lower.hpp"
 
 #include <algorithm>
 #include <cctype>
@@ -1890,7 +1891,9 @@ int main(int argc, char** argv) {
             const auto stats = backend::optimize_hir(module);
             std::cout << "Optimization: folded " << stats.constant_folded
                       << ", simplified " << stats.algebra_simplified
-                      << ", removed " << stats.dead_removed << "\n";
+                      << ", removed " << stats.dead_removed
+                      << ", strength " << stats.strength_reduced
+                      << ", unreachable " << stats.unreachable_removed << "\n";
         }
 
         const auto ir_errors = backend::verify_hir(module);
@@ -1904,6 +1907,9 @@ int main(int argc, char** argv) {
         }
 
         if (!emit_path.empty()) {
+            const auto lowering = backend::lower_to_lir(module);
+            std::cout << "Lowering: registers " << lowering.registers_allocated
+                      << ", stack slots " << lowering.stack_slots_created << "\n";
             std::ofstream output(emit_path);
             if (!output) {
                 std::cerr << "cannot open " << emit_path << "\n";

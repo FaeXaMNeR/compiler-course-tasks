@@ -127,7 +127,14 @@ cfg_t build_cfg(hir::function_t& function) {
                 block.edge_labels.push_back("fallthrough");
             }
             break;
+        case op_kind::ret:
+            break;
         default:
+            // Блок без терминатора «проваливается» в следующий блок.
+            if (i + 1 < cfg.blocks.size()) {
+                block.successors.push_back(cfg.blocks[i + 1].label);
+                block.edge_labels.push_back("fallthrough");
+            }
             break;
         }
     }

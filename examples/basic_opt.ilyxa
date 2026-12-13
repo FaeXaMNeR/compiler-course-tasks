@@ -24,4 +24,6 @@ i32 main(i32 argc, ptr$ ptr$ char argv) {
     printc('\n');
 
     return 0;
+
+    printi(999);
 }

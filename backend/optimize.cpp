@@ -1,5 +1,7 @@
 #include "optimize.hpp"
 
+#include "cfg.hpp"
+
 #include <algorithm>
 #include <cstdint>
 #include <optional>
@@ -304,6 +306,84 @@ private:
         return true;
     }
 
+    static bool power_of_two(uint64_t value) {
+        return value > 1 && (value & (value - 1)) == 0;
+    }
+
+    static int log2_exact(uint64_t value) {
+        int result = 0;
+        while (value > 1) {
+            value >>= 1;
+            ++result;
+        }
+        return result;
+    }
+
+    // Замена умножения/деления на степень двойки сдвигом, а также x*5 -> (x<<2)+x.
+    bool strength_reduce(const hir::operation_t& op,
+                         const std::unordered_map<int, uint64_t>& known,
+                         bool& changed,
+                         std::vector<hir::operation_t>& replacements) {
+        auto factor = value_of(op.second, known);
+        int variable = op.first;
+        if (!factor && op.kind == op_kind::mul) {
+            factor = value_of(op.first, known);
+            variable = op.second;
+        }
+        if (!factor || variable < 0) {
+            return false;
+        }
+
+        const uint64_t value = *factor;
+        if (op.kind == op_kind::mul && power_of_two(value)) {
+            auto shift = op;
+            shift.kind = op_kind::shl;
+            shift.first = variable;
+            shift.second = constant(log2_exact(value));
+            replacements.push_back(shift);
+            ++stats_.strength_reduced;
+            changed = true;
+            return true;
+        }
+        if (op.kind == op_kind::div_ && power_of_two(value)) {
+            auto shift = op;
+            shift.kind = op_kind::shr;
+            shift.second = constant(log2_exact(value));
+            replacements.push_back(shift);
+            ++stats_.strength_reduced;
+            changed = true;
+            return true;
+        }
+        if (op.kind == op_kind::mod && power_of_two(value)) {
+            auto mask = op;
+            mask.kind = op_kind::and_;
+            mask.second = constant(value - 1);
+            replacements.push_back(mask);
+            ++stats_.strength_reduced;
+            changed = true;
+            return true;
+        }
+        if (op.kind == op_kind::mul && (value == 3 || value == 5)) {
+            const int shift_amount = value == 3 ? 1 : 2;
+            auto shift = op;
+            shift.kind = op_kind::shl;
+            shift.first = variable;
+            shift.second = constant(shift_amount);
+            replacements.push_back(shift);
+
+            auto add = op;
+            add.kind = op_kind::add;
+            add.first = op.dst;
+            add.second = variable;
+            replacements.push_back(add);
+
+            ++stats_.strength_reduced;
+            changed = true;
+            return true;
+        }
+        return false;
+    }
+
     void update_known(const hir::operation_t& op,
                       std::unordered_map<int, uint64_t>& known) const {
         if (!is_local_scalar(op.dst)) {
@@ -352,6 +432,57 @@ private:
         return removed;
     }
 
+    int eliminate_unreachable(hir::function_t& function) {
+        if (function.operations.empty()) {
+            return 0;
+        }
+        const auto cfg = build_cfg(function);
+        if (cfg.blocks.empty()) {
+            return 0;
+        }
+
+        std::vector<bool> reachable(cfg.blocks.size(), false);
+        std::vector<int> worklist{0};
+        reachable[0] = true;
+        while (!worklist.empty()) {
+            const int current = worklist.back();
+            worklist.pop_back();
+            for (const auto& label : cfg.blocks[static_cast<std::size_t>(current)].successors) {
+                const auto found = cfg.label_to_block.find(label);
+                if (found != cfg.label_to_block.end() &&
+                    !reachable[static_cast<std::size_t>(found->second)]) {
+                    reachable[static_cast<std::size_t>(found->second)] = true;
+                    worklist.push_back(found->second);
+                }
+            }
+        }
+
+        std::vector<bool> remove(function.operations.size(), false);
+        for (std::size_t i = 0; i < cfg.blocks.size(); ++i) {
+            if (reachable[i]) {
+                continue;
+            }
+            const auto& block = cfg.blocks[i];
+            for (int at = block.begin; at <= block.end; ++at) {
+                if (at >= 0 && static_cast<std::size_t>(at) < remove.size()) {
+                    remove[static_cast<std::size_t>(at)] = true;
+                }
+            }
+        }
+
+        std::vector<hir::operation_t> kept;
+        int removed = 0;
+        for (std::size_t i = 0; i < function.operations.size(); ++i) {
+            if (remove[i]) {
+                ++removed;
+            } else {
+                kept.push_back(function.operations[i]);
+            }
+        }
+        function.operations = std::move(kept);
+        return removed;
+    }
+
     void optimize_function(hir::function_t& function) {
         for (int iteration = 0; iteration < 5; ++iteration) {
             bool changed = false;
@@ -363,6 +494,14 @@ private:
                     known.clear();
                 }
                 rewrite_operands(op, known, changed);
+                std::vector<hir::operation_t> replacements;
+                if (strength_reduce(op, known, changed, replacements)) {
+                    for (auto& replacement : replacements) {
+                        update_known(replacement, known);
+                        result.push_back(std::move(replacement));
+                    }
+                    continue;
+                }
                 if (simplify_algebra(op, known, changed)) {
                     changed = true;
                     continue;
@@ -377,7 +516,9 @@ private:
 
             const int removed = eliminate_dead(function);
             stats_.dead_removed += removed;
-            if (removed > 0) {
+            const int unreachable = eliminate_unreachable(function);
+            stats_.unreachable_removed += unreachable;
+            if (removed > 0 || unreachable > 0) {
                 changed = true;
             }
             if (!changed) {

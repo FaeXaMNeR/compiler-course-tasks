@@ -83,7 +83,9 @@ void emit_operation(const hir::module_t& module, const hir::operation_t& op,
         out << "    CALL_NAME(" << op.text << ");\n";
         return;
     case op_kind::ret:
-        out << "    RET();\n";
+        out << "    MOV(r[15], r[14]);\n"
+            << "    MOV(r[14], *(uint64_t*)(r[14]));\n"
+            << "    RET();\n";
         return;
     default:
         break;
@@ -139,7 +141,8 @@ void emit_c(const hir::module_t& module, std::ostream& out) {
     for (const auto& object : module.objects) {
         using hir::object_t;
         if (object.kind == object_t::storage::physical ||
-            object.kind == object_t::storage::local) {
+            object.kind == object_t::storage::local ||
+            object.kind == object_t::storage::stack_slot) {
             continue;
         }
         if (object.storage_size > 0) {
@@ -176,6 +179,9 @@ void emit_c(const hir::module_t& module, std::ostream& out) {
         out << "void " << function.name << "(void) {\n";
         for (int id : function.locals) {
             const auto& object = module.objects[static_cast<std::size_t>(id)];
+            if (object.kind != hir::object_t::storage::local) {
+                continue; // уже распределён в регистр или стековый слот
+            }
             if (object.storage_size > 0) {
                 out << "    uint8_t " << object.name << "["
                     << object.storage_size << "];\n";
@@ -183,12 +189,32 @@ void emit_c(const hir::module_t& module, std::ostream& out) {
                 out << "    uint64_t " << object.name << ";\n";
             }
         }
+
+        if (function.frame_size_object >= 0) {
+            out << "    MOV(*(uint64_t*)(r[15]), r[14]);\n"
+                << "    MOV(r[14], r[15]);\n"
+                << "    ADD(r[15], r[15], " << operand(module, function.frame_size_object)
+                << ");\n";
+        }
         for (std::size_t i = 0; i < function.parameters.size(); ++i) {
             out << "    MOV(" << operand(module, function.parameters[i]) << ", r["
                 << i << "]);\n";
         }
+
         for (const auto& op : function.operations) {
+            if (op.kind == hir::op_kind::call || op.kind == hir::op_kind::call_ptr) {
+                for (const auto& [reg, spill] : function.register_spills) {
+                    out << "    MOV(" << operand(module, spill) << ", r[" << reg
+                        << "]);\n";
+                }
+            }
             emit_operation(module, op, out);
+            if (op.kind == hir::op_kind::call || op.kind == hir::op_kind::call_ptr) {
+                for (const auto& [reg, spill] : function.register_spills) {
+                    out << "    MOV(r[" << reg << "], " << operand(module, spill)
+                        << ");\n";
+                }
+            }
         }
         out << "}\n\n";
     }
